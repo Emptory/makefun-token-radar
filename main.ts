@@ -45,6 +45,8 @@ const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 const { board, radar } = buildRadar(snapshot);
+const verdicts = board.reduce<Record<string, number>>((acc, r) => ((acc[r.verdict] = (acc[r.verdict] ?? 0) + 1), acc), {});
+const holdout = radar.odds.holdout;
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -88,5 +90,6 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
+    `token radar: odds hold-out AUC ${holdout === null ? 'n/a' : holdout.auc.toFixed(3)}, Brier ${holdout === null ? 'n/a' : holdout.brier.toFixed(3)}; value-model Spearman (LOO) ${radar.validation.rho_loo.toFixed(3)} on n=${radar.validation.n}; verdicts farm/watch/skip ${verdicts.farm ?? 0}/${verdicts.watch ?? 0}/${verdicts.skip ?? 0}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

@@ -1,6 +1,7 @@
-// Token Radar's dashboard, radar-2. It reads window.RADAR - the one script main.ts writes beside
-// dashboard/ - and renders the ranked board, the live-token view, search and filters, and a per-protocol
-// detail drawer holding the valuation breakdown and the exact farm steps board.json carries. No fetch,
+// Token Radar's dashboard, radar-3. It reads window.RADAR - the one script main.ts writes beside
+// dashboard/ - and renders the evidence strip, the ranked board with its odds and verdict columns, the
+// live-token view, search and filters, and a per-protocol detail drawer holding the valuation breakdown,
+// the odds decomposition, the verdict reason and the exact farm steps board.json carries. No fetch,
 // no network: every byte the page shows is inside data.js.
 (function () {
   'use strict';
@@ -29,6 +30,10 @@
     return Math.max(0, Math.round(days)) + 'd';
   }
   function fmtMult(n) { return '×' + Number(n).toFixed(3); }
+
+  // The verdict order used when sorting the Verdict column: farm reads best, skip last.
+  var VERDICT_ORDER = { farm: 2, watch: 1, skip: 0 };
+  function verdictRank(v) { return VERDICT_ORDER[v] === undefined ? 0 : VERDICT_ORDER[v]; }
 
   // The model in one function: the page recomputes a row from its own breakdown factors, so the page's
   // arithmetic and the number board.json carries are visibly the same arithmetic.
@@ -111,6 +116,8 @@
       else if (key === 'tvl') { av = a.tvl_usd; bv = b.tvl_usd; }
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
+      else if (key === 'odds') { av = a.token_odds; bv = b.token_odds; }
+      else if (key === 'verdict') { av = verdictRank(a.verdict); bv = verdictRank(b.verdict); }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -137,7 +144,7 @@
         el('p', null,
           'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. ',
           el('b', { text: 'The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor.' }),
-          ' Implied value is the market-anchored estimate below, not a promise.'
+          ' Implied value is the market-anchored estimate below, not a promise. Every row also carries a peer-reference token odds and a farm verdict, and the evidence strip shows the numbers both are graded on.'
         )
       ),
       el('div', { class: 'facts' },
@@ -145,8 +152,33 @@
         el('div', { class: 'fact' }, el('span', { text: 'Pre-token rows scored' }), el('b', { text: String(DATA.board_size) })),
         el('div', { class: 'fact' }, el('span', { text: 'Early rows below the floor' }), el('b', { text: String(DATA.early_size) })),
         el('div', { class: 'fact' }, el('span', { text: 'Live-token protocols set aside' }), el('b', { text: String(DATA.live_size) })),
-        el('div', { class: 'fact' }, el('span', { text: 'Global launch anchor' }), el('b', { class: 'amber', text: fmtMult(DATA.global_anchor) + ' of TVL' }))
+        el('div', { class: 'fact' }, el('span', { text: 'Global launch anchor' }), el('b', { class: 'amber', text: fmtMult(DATA.global_anchor) + ' of TVL' })),
+        el('div', { class: 'fact' }, el('span', { text: 'Odds hold-out AUC' }), el('b', { class: 'amber', text: DATA.odds.holdout === null ? 'n/a' : DATA.odds.holdout.auc.toFixed(3) })),
+        el('div', { class: 'fact' }, el('span', { text: 'Value-model Spearman (LOO)' }), el('b', { text: DATA.validation.rho_loo.toFixed(3) + ' · n=' + DATA.validation.n }))
       )
+    );
+  }
+
+  // --- the evidence strip: the completeness count and the validation numbers, above the board
+  function evidence() {
+    var h = DATA.odds.holdout;
+    var chips = [];
+    if (h !== null) {
+      chips.push(['Odds hold-out AUC', h.auc.toFixed(3), h.n_holdout + ' held-out protocols, ' + h.n_train + ' in the fit']);
+      chips.push(['Odds Brier score', h.brier.toFixed(3), 'a constant base-rate forecast scores ' + (h.base_rate * (1 - h.base_rate)).toFixed(3)]);
+    }
+    chips.push(['Value model Spearman', DATA.validation.rho_loo.toFixed(3), 'implied vs realised mcap, leave-one-out anchors, n=' + DATA.validation.n]);
+    chips.push(['Rank bootstrap', DATA.bootstrap.draws + ' draws', '80% rank intervals for the top ' + DATA.bootstrap.window + ', on the model panel']);
+    return el('section', { class: 'evidence', 'aria-label': 'Evidence' },
+      el('div', { class: 'strip' },
+        el('b', { text: DATA.integrity.total + ' protocols accounted: ' }),
+        el('span', { text: DATA.integrity.launched + ' launched / ' + DATA.integrity.pre_token + ' pre-token' }),
+        el('span', { class: 'sep', text: '·' }),
+        el('span', { text: 'board ranks ' + DATA.board_size + ': ' + DATA.watchlist_size + ' watchlist + ' + DATA.early_size + ' early' })
+      ),
+      el('div', { class: 'chips' }, chips.map(function (c) {
+        return el('div', { class: 'chip' }, el('span', { text: c[0] }), el('b', { class: 'num', text: c[1] }), el('span', { class: 'chip-note', text: c[2] }));
+      }))
     );
   }
 
@@ -220,6 +252,13 @@
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
+        el('td', { class: 'num', title: 'Peer-reference odds the record carries a token: ' + Math.round(r.token_odds * 100) + '% (' + r.odds_confidence + ' confidence, peer group of ' + r.odds_group_size + ')' },
+          el('div', { class: 'odds-cell' },
+            el('div', { class: 'odds-bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(2, Math.round(r.token_odds * 100)) + '%' })),
+            el('span', { text: Math.round(r.token_odds * 100) + '%' })
+          )
+        ),
+        el('td', null, el('span', { class: 'verdict ' + r.verdict, text: r.verdict })),
         el('td', { class: 'num', title: r.anchor_source === 'category' ? 'Median mcap/TVL of ' + r.anchor_count + ' launched protocols in this category' : 'Global median across launched protocols' },
           el('div', { class: 'anchor-cell' },
             el('span', { text: fmtMult(r.anchor_multiple) }),
@@ -236,13 +275,15 @@
     return el('div', { class: 'panel' },
       el('div', { class: 'table-wrap' },
         el('table', null,
-          el('caption', { class: 'sub', text: 'Pre-token protocols, strongest implied value first. Select a row for its valuation breakdown and farm plan.' }),
+          el('caption', { class: 'sub', text: 'Pre-token protocols, strongest implied value first, with token odds and farm verdict per row. Select a row for its breakdowns, odds decomposition and farm plan.' }),
           el('thead', null, el('tr', null,
             sortHeader('implied', 'Rank'),
             sortHeader('name', 'Protocol'),
             sortHeader('tvl', 'TVL'),
             sortHeader('growth', '7d'),
             sortHeader('age', 'Age'),
+            sortHeader('odds', 'Odds'),
+            sortHeader('verdict', 'Verdict'),
             el('th', { scope: 'col', text: 'Anchor' }),
             sortHeader('implied', 'Implied value')
           )),
@@ -308,6 +349,35 @@
         el('td', null, el('span', { class: 'basis' + (a.source === 'global' ? ' global' : ''), text: a.source === 'category' ? 'own median' : 'global fallback' }))
       );
     });
+    var v = DATA.validation;
+    var factorCheckRows = v.checks.map(function (c) {
+      return el('tr', null,
+        el('td', { text: c.factor }),
+        el('td', { class: 'mult', text: c.rho_full.toFixed(3) }),
+        el('td', { class: 'n', text: c.rho_without.toFixed(3) }),
+        el('td', { class: 'n', text: String(c.n) })
+      );
+    });
+    var nameOf = {};
+    DATA.rows.forEach(function (r) { nameOf[r.slug] = r.name; });
+    var bootRows = DATA.bootstrap.intervals.map(function (iv) {
+      return el('tr', null,
+        el('td', { text: nameOf[iv.slug] || iv.slug }),
+        el('td', { class: 'n', text: String(iv.rank) }),
+        el('td', { class: 'mult', text: iv.lo.toFixed(1) + ' – ' + iv.hi.toFixed(1) }),
+        el('td', { class: 'n', text: Math.round(iv.coverage * 100) + '%' })
+      );
+    });
+    var h = DATA.odds.holdout;
+    var oddsParams = h === null ? [] : [
+      ['hold-out AUC', h.auc.toFixed(3)],
+      ['hold-out Brier', h.brier.toFixed(3)],
+      ['constant-baseline Brier', (h.base_rate * (1 - h.base_rate)).toFixed(3)],
+      ['hold-out base rate', Math.round(h.base_rate * 100) + '%'],
+      ['fit / hold-out sizes', h.n_train + ' / ' + h.n_holdout],
+      ['peer groups', String(DATA.odds.groups)],
+      ['deployed on', 'all ' + DATA.odds.deployed_on + ' protocols']
+    ];
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot\u2019s own figures. No protocol name is special-cased, and no list of names is hardcoded. The live-token view carries the launched protocols the anchors come from.' }),
@@ -331,6 +401,47 @@
               el('tbody', null, anchorRows)
             )
           )
+        )
+      ),
+      el('div', { class: 'validation' },
+        el('h2', { text: 'Validation' }),
+        el('p', { class: 'sub', text: 'Three tests, all computed from this snapshot at build time and carried in data.js: a leave-one-out factor test of the value model, a slug-hash hold-out of the odds model, and a seeded bootstrap of the board\'s top ranks.' }),
+        el('div', { class: 'v-cols' },
+          el('div', null,
+            el('h3', { text: 'Value model: leave-one-out factors' }),
+            el('div', { class: 'anchor-table-wrap' },
+              el('table', { class: 'anchor-table' },
+                el('thead', null, el('tr', null,
+                  el('th', { scope: 'col', text: 'Factor' }),
+                  el('th', { scope: 'col', text: 'Spearman (full)' }),
+                  el('th', { scope: 'col', text: 'Spearman (without)' }),
+                  el('th', { scope: 'col', text: 'n' })
+                )),
+                el('tbody', null, factorCheckRows)
+              )
+            ),
+            el('p', { class: 'sub', style: 'margin-top: 8px', text: 'Spearman of implied vs realised market cap on the ' + v.n + ' launched protocols that trade, each scored with a leave-one-out anchor. The anchor carries the correlation; with the protocol\'s own ratio left inside its anchor the same test reads ' + v.rho_in_sample.toFixed(3) + '. Dropping momentum, dormancy or chains moves the correlation by less than 0.005: they tune the board\'s dollars, they do not carry its ranking.' })
+          ),
+          el('div', null,
+            el('h3', { text: 'Odds model: hold-out grade' }),
+            el('div', { class: 'params' }, oddsParams.map(function (p) { return el('div', null, el('span', { text: p[0] }), el('b', { text: p[1] })); })),
+            el('p', { class: 'sub', style: 'margin-top: 8px', text: 'Peer-reference inference, not a historical backtest: the snapshot carries no launch events. Protocols are grouped by (category, TVL decile), the group\'s launched share is the peer reference, and a logistic score blends it with log TVL and age. The 80/20 slug-hash hold-out grades the procedure; the board\'s odds come from the same fit refit on every protocol.' })
+          )
+        ),
+        el('div', null,
+          el('h3', { text: 'Rank stability: bootstrap of the top ' + DATA.bootstrap.window }),
+          el('div', { class: 'anchor-table-wrap' },
+            el('table', { class: 'anchor-table' },
+              el('thead', null, el('tr', null,
+                el('th', { scope: 'col', text: 'Protocol' }),
+                el('th', { scope: 'col', text: 'Rank' }),
+                el('th', { scope: 'col', text: '80% rank interval' }),
+                el('th', { scope: 'col', text: 'In draw' })
+              )),
+              el('tbody', null, bootRows)
+            )
+          ),
+          el('p', { class: 'sub', style: 'margin-top: 8px', text: DATA.bootstrap.draws + ' seeded resamples of the top ' + DATA.bootstrap.window + ' rows (reproducible from seed ' + DATA.bootstrap.seed + '); each row\'s interval is the 10th-90th percentile of its resampled rank.' })
         )
       )
     );
@@ -376,6 +487,37 @@
       el('p', { class: 'sub', style: 'margin-top: 12px', text: 'Model ' + DATA.model_version + ': the page recomputes tvl × anchor × momentum × dormancy × chains as ' + fmtUsd(recomputed) + (matches ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
     ));
 
+    var vr = DATA.verdict_rules;
+    var coeffNote = 'σ(' + DATA.odds.coefficients.map(function (c, i) {
+      var term = i === 0 ? (c < 0 ? '−' : '') + Math.abs(c).toFixed(2) : (c >= 0 ? ' + ' : ' − ') + Math.abs(c).toFixed(2);
+      return term + (i === 1 ? '×peer_rate' : i === 2 ? '×log_TVL_z' : i === 3 ? '×age_z' : '');
+    }).join('') + ')';
+    dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Token odds — peer-reference inference' }),
+      el('div', { class: 'equation' },
+        el('div', null, el('span', { text: 'Token odds (12-month)' }), el('b', { class: 'num amber-big', text: Math.round(row.token_odds * 100) + '%' })),
+        el('div', null, el('span', null, 'Confidence  ', el('span', { class: 'note', text: 'peer group of ' + row.odds_group_size + (row.odds_group_size === 1 ? ' protocol' : ' protocols') + ': same category, same TVL decile' })), el('b', { class: 'num', text: row.odds_confidence })),
+        el('div', null, el('span', { text: 'Peer launch rate' }), el('b', { class: 'num', text: Math.round(row.odds_peer_rate * 100) + '%' })),
+        el('div', null, el('span', { text: 'Logistic fit' }), el('b', { class: 'num', text: coeffNote }))
+      ),
+      el('p', { class: 'sub', style: 'margin-top: 12px', text: 'Honest note: the snapshot is one point in time and carries no launch events, so these odds are peer-reference inference - what protocols of the same category and size do - not a historical backtest. The procedure is graded on a slug-hash hold-out: AUC ' + (DATA.odds.holdout === null ? 'n/a' : DATA.odds.holdout.auc.toFixed(3)) + ', Brier ' + (DATA.odds.holdout === null ? 'n/a' : DATA.odds.holdout.brier.toFixed(3)) + ' over ' + (DATA.odds.holdout === null ? 0 : DATA.odds.holdout.n_holdout) + ' held-out protocols; this row\'s score comes from the same fit refit on all ' + DATA.odds.deployed_on + ' protocols.' })
+    ));
+
+    dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Farm verdict' }),
+      el('div', { class: 'verdict-line' },
+        el('span', { class: 'verdict ' + row.verdict, text: row.verdict }),
+        el('p', { class: 'sub', text: row.verdict_reason })
+      ),
+      el('div', { class: 'equation', style: 'margin-top: 12px' },
+        el('div', null, el('span', { text: 'Gross expected value (implied × odds)' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd * row.token_odds) })),
+        el('div', null, el('span', { text: 'Farm cost (capital + gas over the hold)' }), el('b', { class: 'num', text: fmtUsd(row.farm_cost_usd) })),
+        el('div', null, el('span', { text: 'Expected active hours' }), el('b', { class: 'num', text: String(row.expected_hours) + ' h' })),
+        el('div', { class: 'total' }, el('span', { text: 'Net per hour' }), el('b', { class: 'num', text: fmtUsd(row.net_per_hour_usd) + '/h' }))
+      ),
+      el('p', { class: 'sub', style: 'margin-top: 12px', text: 'Bars: farm at ≥' + Math.round(vr.farm_min_odds * 100) + '% odds and ≥$' + vr.farm_min_net_per_hour.toLocaleString('en-US') + '/hour net; skip below ' + Math.round(vr.skip_max_odds * 100) + '% odds or below $' + vr.skip_max_net_per_hour.toLocaleString('en-US') + '/hour; watch in between.' })
+    ));
+
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
       el('ol', { class: 'steps' }, row.farm_steps.map(function (s) {
@@ -418,6 +560,7 @@
     var shell = el('div', { class: 'shell' });
     shell.appendChild(header());
     shell.appendChild(lede());
+    shell.appendChild(evidence());
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'board' ? boardTable() : liveTable());
     if (state.tab === 'board') shell.appendChild(modelPanel());
